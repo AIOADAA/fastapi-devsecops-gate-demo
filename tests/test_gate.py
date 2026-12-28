@@ -44,7 +44,9 @@ class GateTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         data = json.loads(proc.stdout)
         self.assertEqual(data["verdict"], "BLOCK")
-        self.assertGreaterEqual(data["finding_count"], 2)
+        finding_types = {f["type"] for f in data["findings"]}
+        self.assertIn("dangerous_call", finding_types)
+        self.assertIn("hardcoded_secret", finding_types)
 
     def test_gate_passes_patched_sample(self) -> None:
         proc = self.run_gate("samples/patched_pr.py", "--format", "json")
@@ -91,6 +93,26 @@ class GateTests(unittest.TestCase):
                 any(f["type"] == "unpinned_dependency" for f in data["findings"])
             )
 
+    def test_wildcard_requirements_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            req = Path(tmpdir) / "requirements.txt"
+            req.write_text("fastapi==1.*\n", encoding="utf-8")
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                str(req),
+                "--dockerfile",
+                "Dockerfile",
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "BLOCK")
+            self.assertTrue(
+                any(f["type"] == "unpinned_dependency" for f in data["findings"])
+            )
+
     def test_root_dockerfile_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             dockerfile = Path(tmpdir) / "Dockerfile"
@@ -112,6 +134,57 @@ class GateTests(unittest.TestCase):
             self.assertEqual(data["verdict"], "BLOCK")
             self.assertTrue(any(f["type"] == "docker_user_root" for f in data["findings"]))
 
+    def test_numeric_uid_dockerfile_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dockerfile = Path(tmpdir) / "Dockerfile"
+            dockerfile.write_text(
+                "FROM python:3.12-slim\nUSER 0:1000\n",
+                encoding="utf-8",
+            )
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                "requirements.txt",
+                "--dockerfile",
+                str(dockerfile),
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "BLOCK")
+            self.assertTrue(any(f["type"] == "docker_user_root" for f in data["findings"]))
+
+    def test_multistage_missing_final_user_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dockerfile = Path(tmpdir) / "Dockerfile"
+            dockerfile.write_text(
+                "\n".join(
+                    [
+                        "FROM python:3.12-slim AS builder",
+                        "RUN useradd -m appuser",
+                        "USER appuser",
+                        "FROM python:3.12-slim",
+                        "COPY --from=builder /tmp /tmp",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                "requirements.txt",
+                "--dockerfile",
+                str(dockerfile),
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "BLOCK")
+            self.assertTrue(any(f["type"] == "docker_user_missing" for f in data["findings"]))
+
     def test_cyclonedx_sbom_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             sbom = Path(tmpdir) / "sbom.json"
@@ -130,8 +203,31 @@ class GateTests(unittest.TestCase):
             data = json.loads(sbom.read_text(encoding="utf-8"))
             self.assertEqual(data["bomFormat"], "CycloneDX")
             self.assertEqual(data["specVersion"], "1.5")
+            self.assertEqual(data["metadata"]["component"]["version"], "1.0.0")
             self.assertIsInstance(data["components"], list)
             self.assertGreaterEqual(len(data["components"]), 1)
+
+    def test_benign_numeric_config_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sample = Path(tmpdir) / "config.py"
+            sample.write_text(
+                "TIMEOUT_SECONDS = 30\nMAX_RETRY_COUNT = 3\n",
+                encoding="utf-8",
+            )
+            proc = self.run_gate(str(sample), "--format", "json")
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "PASS")
+
+    def test_secret_named_numeric_config_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sample = Path(tmpdir) / "config.py"
+            sample.write_text("SECRET_TOKEN = 30\n", encoding="utf-8")
+            proc = self.run_gate(str(sample), "--format", "json")
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "BLOCK")
+            self.assertTrue(any(f["type"] == "hardcoded_secret" for f in data["findings"]))
 
     def test_gate_blocks_missing_or_empty_target(self) -> None:
         proc_missing = self.run_gate("does_not_exist_dir", "--format", "json")

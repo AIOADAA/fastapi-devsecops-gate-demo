@@ -180,7 +180,7 @@ def _parse_requirements(path: Path) -> tuple[list[dict[str, str]], list[dict[str
                     "type": "unpinned_dependency",
                     "file": str(path),
                     "line": idx,
-                    "message": f"Dependency must be pinned with == : {line}",
+                    "message": f"Unpinned or invalid dependency at line {idx}",
                 }
             )
             continue
@@ -191,7 +191,7 @@ def _parse_requirements(path: Path) -> tuple[list[dict[str, str]], list[dict[str
                     "type": "unpinned_dependency",
                     "file": str(path),
                     "line": idx,
-                    "message": f"Dependency must be pinned with == : {line}",
+                    "message": f"Unpinned or invalid dependency at line {idx}",
                 }
             )
             continue
@@ -205,10 +205,22 @@ def _parse_requirements(path: Path) -> tuple[list[dict[str, str]], list[dict[str
                     "type": "unpinned_dependency",
                     "file": str(path),
                     "line": idx,
-                    "message": f"Invalid pinned dependency format: {line}",
+                    "message": f"Unpinned or invalid dependency at line {idx}",
                 }
             )
             continue
+
+        if "*" in version or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", version):
+            issues.append(
+                {
+                    "type": "unpinned_dependency",
+                    "file": str(path),
+                    "line": idx,
+                    "message": f"Unpinned or invalid dependency at line {idx}",
+                }
+            )
+            continue
+
         components.append({"name": name, "version": version})
 
     components.sort(key=lambda c: (c["name"].lower(), c["version"]))
@@ -229,14 +241,32 @@ def _scan_dockerfile(path: Path) -> list[dict[str, Any]]:
         )
         return issues
 
-    user_lines: list[tuple[int, str]] = []
+    instructions: list[tuple[int, str]] = []
     for idx, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        if line.upper().startswith("USER "):
-            user_value = line[5:].strip()
-            user_lines.append((idx, user_value))
+        instructions.append((idx, line))
+
+    stages: list[list[tuple[int, str]]] = []
+    current_stage: list[tuple[int, str]] = []
+    for idx, line in instructions:
+        if line.upper().startswith("FROM "):
+            if current_stage:
+                stages.append(current_stage)
+            current_stage = [(idx, line)]
+            continue
+        current_stage.append((idx, line))
+
+    if current_stage:
+        stages.append(current_stage)
+
+    final_stage = stages[-1] if stages else []
+    user_lines: list[tuple[int, str]] = []
+    for idx, line in final_stage:
+        m = re.match(r"(?i)^USER\s+(.+)$", line)
+        if m:
+            user_lines.append((idx, m.group(1).strip()))
 
     if not user_lines:
         issues.append(
@@ -250,8 +280,8 @@ def _scan_dockerfile(path: Path) -> list[dict[str, Any]]:
         return issues
 
     for idx, user in user_lines:
-        normalized = user.lower()
-        if normalized in {"root", "0", "0:0", "root:root"}:
+        user_part = user.split(":", 1)[0].strip().lower()
+        if user_part in {"root", "0"}:
             issues.append(
                 {
                     "type": "docker_user_root",
@@ -273,7 +303,7 @@ def _build_sbom(components: list[dict[str, str]]) -> dict[str, Any]:
             "component": {
                 "type": "application",
                 "name": "fastapi-devsecops-gate-demo",
-                "version": "0.1.0",
+                "version": "1.0.0",
             }
         },
         "components": [
