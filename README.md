@@ -1,5 +1,7 @@
 # fastapi-devsecops-gate-demo
 
+[![security-gate](https://github.com/AIOADAA/fastapi-devsecops-gate-demo/actions/workflows/security-gate.yml/badge.svg)](https://github.com/AIOADAA/fastapi-devsecops-gate-demo/actions/workflows/security-gate.yml)
+
 간단한 DevSecOps 포트폴리오 데모입니다.  
 FastAPI가 있으면 FastAPI 앱으로 동작하고, 없어도 표준 라이브러리만으로 테스트/실행이 됩니다.
 

@@ -113,6 +113,63 @@ class GateTests(unittest.TestCase):
                 any(f["type"] == "unpinned_dependency" for f in data["findings"])
             )
 
+    def test_invalid_name_dependency_blocked_and_not_in_sbom(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            req = Path(tmpdir) / "requirements.txt"
+            req.write_text("bad name==1.0\n", encoding="utf-8")
+            sbom = Path(tmpdir) / "sbom.json"
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                str(req),
+                "--dockerfile",
+                "Dockerfile",
+                "--sbom",
+                str(sbom),
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "BLOCK")
+            self.assertTrue(
+                any(f["type"] == "unpinned_dependency" for f in data["findings"])
+            )
+            self.assertTrue(
+                all("bad name" not in f.get("message", "") for f in data["findings"])
+            )
+
+            sbom_data = json.loads(sbom.read_text(encoding="utf-8"))
+            component_names = {c.get("name") for c in sbom_data.get("components", [])}
+            self.assertNotIn("bad name", component_names)
+
+    def test_invalid_version_dependency_blocked_and_not_in_sbom(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            req = Path(tmpdir) / "requirements.txt"
+            req.write_text("demo==abc\n", encoding="utf-8")
+            sbom = Path(tmpdir) / "sbom.json"
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                str(req),
+                "--dockerfile",
+                "Dockerfile",
+                "--sbom",
+                str(sbom),
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "BLOCK")
+            self.assertTrue(
+                any(f["type"] == "unpinned_dependency" for f in data["findings"])
+            )
+
+            sbom_data = json.loads(sbom.read_text(encoding="utf-8"))
+            component_names = {c.get("name") for c in sbom_data.get("components", [])}
+            self.assertNotIn("demo", component_names)
+
     def test_root_dockerfile_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             dockerfile = Path(tmpdir) / "Dockerfile"
@@ -139,6 +196,64 @@ class GateTests(unittest.TestCase):
             dockerfile = Path(tmpdir) / "Dockerfile"
             dockerfile.write_text(
                 "FROM python:3.12-slim\nUSER 0:1000\n",
+                encoding="utf-8",
+            )
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                "requirements.txt",
+                "--dockerfile",
+                str(dockerfile),
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "BLOCK")
+            self.assertTrue(any(f["type"] == "docker_user_root" for f in data["findings"]))
+
+    def test_final_stage_last_user_non_root_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dockerfile = Path(tmpdir) / "Dockerfile"
+            dockerfile.write_text(
+                "\n".join(
+                    [
+                        "FROM python:3.12-slim AS builder",
+                        "RUN useradd -m appuser",
+                        "FROM python:3.12-slim",
+                        "USER root",
+                        "RUN mkdir -p /app",
+                        "USER appuser",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                "requirements.txt",
+                "--dockerfile",
+                str(dockerfile),
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "PASS")
+
+    def test_final_stage_last_user_root_uid_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dockerfile = Path(tmpdir) / "Dockerfile"
+            dockerfile.write_text(
+                "\n".join(
+                    [
+                        "FROM python:3.12-slim",
+                        "USER appuser",
+                        "USER 0:1000",
+                    ]
+                )
+                + "\n",
                 encoding="utf-8",
             )
             proc = self.run_gate(
@@ -203,7 +318,7 @@ class GateTests(unittest.TestCase):
             data = json.loads(sbom.read_text(encoding="utf-8"))
             self.assertEqual(data["bomFormat"], "CycloneDX")
             self.assertEqual(data["specVersion"], "1.5")
-            self.assertEqual(data["metadata"]["component"]["version"], "1.0.0")
+            self.assertEqual(data["metadata"]["component"]["version"], "1.2.0")
             self.assertIsInstance(data["components"], list)
             self.assertGreaterEqual(len(data["components"]), 1)
 

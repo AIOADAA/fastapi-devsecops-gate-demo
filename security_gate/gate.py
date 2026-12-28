@@ -10,6 +10,10 @@ from typing import Any
 
 
 SECRET_NAME_RE = re.compile(r"(?i)(api_key|password|secret|token)")
+REQ_NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+REQ_VERSION_RE = re.compile(
+    r"[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?"
+)
 
 
 def _iter_python_files(targets: list[Path]) -> list[Path]:
@@ -174,51 +178,30 @@ def _parse_requirements(path: Path) -> tuple[list[dict[str, str]], list[dict[str
         if not line or line.startswith("#"):
             continue
 
+        invalid_dep = {
+            "type": "unpinned_dependency",
+            "file": str(path),
+            "line": idx,
+            "message": f"Invalid pinned dependency at line {idx}",
+        }
+
         if line.startswith("-e ") or line.startswith("--"):
-            issues.append(
-                {
-                    "type": "unpinned_dependency",
-                    "file": str(path),
-                    "line": idx,
-                    "message": f"Unpinned or invalid dependency at line {idx}",
-                }
-            )
+            issues.append(invalid_dep)
             continue
 
         if "==" not in line:
-            issues.append(
-                {
-                    "type": "unpinned_dependency",
-                    "file": str(path),
-                    "line": idx,
-                    "message": f"Unpinned or invalid dependency at line {idx}",
-                }
-            )
+            issues.append(invalid_dep)
             continue
 
         name, version = line.split("==", 1)
         name = name.strip()
         version = version.strip()
         if not name or not version:
-            issues.append(
-                {
-                    "type": "unpinned_dependency",
-                    "file": str(path),
-                    "line": idx,
-                    "message": f"Unpinned or invalid dependency at line {idx}",
-                }
-            )
+            issues.append(invalid_dep)
             continue
 
-        if "*" in version or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", version):
-            issues.append(
-                {
-                    "type": "unpinned_dependency",
-                    "file": str(path),
-                    "line": idx,
-                    "message": f"Unpinned or invalid dependency at line {idx}",
-                }
-            )
+        if not REQ_NAME_RE.fullmatch(name) or not REQ_VERSION_RE.fullmatch(version):
+            issues.append(invalid_dep)
             continue
 
         components.append({"name": name, "version": version})
@@ -279,17 +262,18 @@ def _scan_dockerfile(path: Path) -> list[dict[str, Any]]:
         )
         return issues
 
-    for idx, user in user_lines:
-        user_part = user.split(":", 1)[0].strip().lower()
-        if user_part in {"root", "0"}:
-            issues.append(
-                {
-                    "type": "docker_user_root",
-                    "file": str(path),
-                    "line": idx,
-                    "message": f"Dockerfile USER must not be root: {user}",
-                }
-            )
+    idx, user = user_lines[-1]
+    user_token = user.split()[0].strip()
+    user_part = user_token.split(":", 1)[0].strip().lower()
+    if user_part in {"root", "0"}:
+        issues.append(
+            {
+                "type": "docker_user_root",
+                "file": str(path),
+                "line": idx,
+                "message": f"Dockerfile USER must not be root: {user_token}",
+            }
+        )
 
     return issues
 
@@ -303,7 +287,7 @@ def _build_sbom(components: list[dict[str, str]]) -> dict[str, Any]:
             "component": {
                 "type": "application",
                 "name": "fastapi-devsecops-gate-demo",
-                "version": "1.0.0",
+                "version": "1.2.0",
             }
         },
         "components": [

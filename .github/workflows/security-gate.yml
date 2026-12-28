@@ -73,11 +73,22 @@ jobs:
               with urllib.request.urlopen("http://127.0.0.1:8000/openapi.json", timeout=5) as openapi_resp:
                   if openapi_resp.status != 200:
                       raise RuntimeError(f"/openapi.json status={openapi_resp.status}")
-                  payload = json.loads(openapi_resp.read().decode("utf-8"))
+                  openapi = json.loads(openapi_resp.read().decode("utf-8"))
 
-              info = payload.get("info", {})
+              with open("sbom.json", "r", encoding="utf-8") as fh:
+                  sbom = json.load(fh)
+
+              openapi_version = openapi.get("info", {}).get("version")
+              sbom_version = sbom.get("metadata", {}).get("component", {}).get("version")
+              if openapi_version != sbom_version:
+                  raise RuntimeError(
+                      f"Version mismatch: openapi={openapi_version!r}, sbom={sbom_version!r}"
+                  )
+
+              info = openapi.get("info", {})
               print(f"openapi title: {info.get('title')}")
-              print(f"openapi version: {info.get('version')}")
+              print(f"openapi version: {openapi_version}")
+              print(f"sbom version: {sbom_version}")
           finally:
               proc.terminate()
               try:
@@ -86,6 +97,13 @@ jobs:
                   proc.kill()
                   proc.wait(timeout=5)
           PY
+
+      - name: Verify non-root Docker container UID
+        run: |
+          docker build -t fastapi-gate-demo:ci .
+          uid=$(docker run --rm --entrypoint id fastapi-gate-demo:ci -u)
+          echo "Container runtime UID: $uid"
+          test "$uid" != "0"
 
       - name: Upload gate artifacts
         if: always()

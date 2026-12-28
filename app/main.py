@@ -39,7 +39,7 @@ def item_lookup_handler(item_id: str) -> tuple[int, dict[str, Any]]:
 try:
     from fastapi import FastAPI, HTTPException
 
-    app = FastAPI(title="fastapi-devsecops-gate-demo", version="1.0.0")
+    app = FastAPI(title="fastapi-devsecops-gate-demo", version="1.2.0")
 
     @app.get("/health")
     def health() -> dict[str, Any]:
