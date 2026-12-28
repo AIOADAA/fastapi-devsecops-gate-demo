@@ -1,0 +1,37 @@
+name: security-gate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime deps
+        run: pip install --no-cache-dir -r requirements.txt
+
+      - name: Run unittest
+        run: python -m unittest discover -s tests -v
+
+      - name: Run security gate + SBOM
+        run: |
+          python security_gate/gate.py app --requirements requirements.txt --dockerfile Dockerfile --sbom sbom.json --format text > gate-report.txt
+
+      - name: Upload gate artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-gate-artifacts
+          path: |
+            gate-report.txt
+            sbom.json
+

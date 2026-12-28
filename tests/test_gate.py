@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE = ROOT / "security_gate" / "gate.py"
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.main import health_handler, item_lookup_handler  # noqa: E402
+
+
+class GateTests(unittest.TestCase):
+    def run_gate(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(GATE), *args],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_app_health_handler(self) -> None:
+        status, payload = health_handler()
+        self.assertEqual(int(status), 200)
+        self.assertEqual(payload["status"], "ok")
+
+    def test_item_lookup_validation(self) -> None:
+        status_ok, payload_ok = item_lookup_handler("item-1")
+        self.assertEqual(int(status_ok), 200)
+        self.assertIn("item", payload_ok)
+
+        status_bad, payload_bad = item_lookup_handler("bad id with spaces")
+        self.assertEqual(int(status_bad), 400)
+        self.assertEqual(payload_bad["error"], "invalid_item_id")
+
+    def test_gate_blocks_vulnerable_sample(self) -> None:
+        proc = self.run_gate("samples/vulnerable_pr.py", "--format", "json")
+        self.assertEqual(proc.returncode, 1)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["verdict"], "BLOCK")
+        self.assertGreaterEqual(data["finding_count"], 2)
+
+    def test_gate_passes_patched_sample(self) -> None:
+        proc = self.run_gate("samples/patched_pr.py", "--format", "json")
+        self.assertEqual(proc.returncode, 0)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["verdict"], "PASS")
+
+    def test_gate_passes_app_with_requirements_and_dockerfile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sbom = Path(tmpdir) / "sbom.json"
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                "requirements.txt",
+                "--dockerfile",
+                "Dockerfile",
+                "--sbom",
+                str(sbom),
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "PASS")
+            self.assertTrue(sbom.exists())
+
+    def test_unpinned_requirements_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            req = Path(tmpdir) / "requirements.txt"
+            req.write_text("fastapi>=0.1\n", encoding="utf-8")
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                str(req),
+                "--dockerfile",
+                "Dockerfile",
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "BLOCK")
+            self.assertTrue(
+                any(f["type"] == "unpinned_dependency" for f in data["findings"])
+            )
+
+    def test_root_dockerfile_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dockerfile = Path(tmpdir) / "Dockerfile"
+            dockerfile.write_text(
+                "FROM python:3.12-slim\nUSER root\n",
+                encoding="utf-8",
+            )
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                "requirements.txt",
+                "--dockerfile",
+                str(dockerfile),
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 1)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["verdict"], "BLOCK")
+            self.assertTrue(any(f["type"] == "docker_user_root" for f in data["findings"]))
+
+    def test_cyclonedx_sbom_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sbom = Path(tmpdir) / "sbom.json"
+            proc = self.run_gate(
+                "app",
+                "--requirements",
+                "requirements.txt",
+                "--dockerfile",
+                "Dockerfile",
+                "--sbom",
+                str(sbom),
+                "--format",
+                "json",
+            )
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(sbom.read_text(encoding="utf-8"))
+            self.assertEqual(data["bomFormat"], "CycloneDX")
+            self.assertEqual(data["specVersion"], "1.5")
+            self.assertIsInstance(data["components"], list)
+            self.assertGreaterEqual(len(data["components"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

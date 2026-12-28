@@ -1,0 +1,4 @@
+# Pinned versions for deterministic builds and reproducible security scans.
+fastapi==0.115.6
+uvicorn==0.34.0
+
