@@ -296,7 +296,27 @@ def run_gate(
 ) -> dict[str, Any]:
     findings: list[dict[str, Any]] = []
 
+    for target in targets:
+        if not target.exists():
+            findings.append(
+                {
+                    "type": "missing_target",
+                    "file": str(target),
+                    "line": 0,
+                    "message": f"Target path does not exist: {target}",
+                }
+            )
+
     python_files = _iter_python_files(targets)
+    if targets and not python_files:
+        findings.append(
+            {
+                "type": "no_python_files",
+                "file": str(targets[0]),
+                "line": 0,
+                "message": "No Python files found in target path(s); fail-closed BLOCK.",
+            }
+        )
     for pyfile in python_files:
         findings.extend(_scan_python_file(pyfile))
 

@@ -76,7 +76,7 @@ def main() -> int:
                         "app": {
                             "verdict": app_data["verdict"],
                             "finding_count": app_data["finding_count"],
-                            "sbom": app_data.get("sbom"),
+                            "sbom": Path(app_data["sbom"]).name if app_data.get("sbom") else None,
                         },
                     },
                     indent=2,

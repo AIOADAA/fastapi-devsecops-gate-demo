@@ -133,6 +133,20 @@ class GateTests(unittest.TestCase):
             self.assertIsInstance(data["components"], list)
             self.assertGreaterEqual(len(data["components"]), 1)
 
+    def test_gate_blocks_missing_or_empty_target(self) -> None:
+        proc_missing = self.run_gate("does_not_exist_dir", "--format", "json")
+        self.assertEqual(proc_missing.returncode, 1)
+        data_missing = json.loads(proc_missing.stdout)
+        self.assertEqual(data_missing["verdict"], "BLOCK")
+        self.assertTrue(any(f["type"] == "missing_target" for f in data_missing["findings"]))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            proc_empty = self.run_gate(tmpdir, "--format", "json")
+            self.assertEqual(proc_empty.returncode, 1)
+            data_empty = json.loads(proc_empty.stdout)
+            self.assertEqual(data_empty["verdict"], "BLOCK")
+            self.assertTrue(any(f["type"] == "no_python_files" for f in data_empty["findings"]))
+
 
 if __name__ == "__main__":
     unittest.main()
